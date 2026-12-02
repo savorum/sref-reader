@@ -267,12 +267,17 @@ def _check_definition(
             bases[dimension] = unit.id
         return
 
-    if kind == "affine" and unit.dimension not in AFFINE_DIMENSIONS:
-        report.add(
-            "affine-nontemperature-unit",
-            "an affine definition is only meaningful for temperature",
-            path,
-        )
+    if kind == "affine":
+        if unit.dimension not in AFFINE_DIMENSIONS:
+            report.add(
+                "affine-nontemperature-unit",
+                "an affine definition is only meaningful for temperature",
+                path,
+            )
+        try:
+            rational.parse(definition.get("offset"), signed=True)
+        except rational.NotCanonicalError as exc:
+            report.add(exc.code, str(exc), f"{path}.definition.offset")
 
     try:
         multiplier = rational.parse(definition.get("multiplier"), signed=True)
@@ -370,14 +375,21 @@ def _check_base_references(units: dict[str, Unit], report: Report) -> None:
         definition = unit.definition
         if not definition or definition.get("kind") == "base":
             continue
-        base = definition.get("base_unit")
-        if base not in units:
-            report.add("unknown-unit-base", f"{unit.id!r} converts through unknown unit {base!r}")
+        base_id = definition.get("base_unit")
+        base = units.get(base_id) if isinstance(base_id, str) else None
+        if base is None:
+            report.add(
+                "unknown-unit-base", f"{unit.id!r} converts through unknown unit {base_id!r}"
+            )
             continue
-        # A cycle would make conversion nonterminating, and a registry that can
-        # hang a reader is a denial of service in every implementation at once.
+        if not base.physical or base.dimension != unit.dimension:
+            report.add(
+                "incompatible-unit-base",
+                f"{unit.id!r} converts through {base_id!r}, which must be physical and share its dimension",
+            )
+            continue
         seen = {unit.id}
-        current = units[base]
+        current = base
         while current.definition and current.definition.get("kind") != "base":
             if current.id in seen:
                 report.add("unit-conversion-cycle", f"{unit.id!r} converts in a cycle")

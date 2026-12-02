@@ -12,6 +12,7 @@ package, which is a separate question and asked separately.
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -25,6 +26,7 @@ from .limits import DEFAULT, Limits
 from .recipe import PORTABLE_ID
 
 if TYPE_CHECKING:
+    import zipfile
     from collections.abc import Iterator
 
     from .budget import Budget
@@ -103,31 +105,31 @@ def members(data: bytes, limits: Limits = DEFAULT) -> Iterator[Member]:
         if opened is None:
             raise SrefError(report.violations)
         archive, _manifest, declared, names = opened
+        with archive:
+            seen_ids: set[str] = set()
+            declared_paths: set[str] = set()
+            for index, entry in enumerate(declared):
+                path = f"manifest.json:recipes[{index}]"
+                if not isinstance(entry, dict):
+                    continue
+                member = _read_member(
+                    archive,
+                    entry,
+                    names,
+                    seen_ids,
+                    declared_paths,
+                    report,
+                    path,
+                    budget,
+                )
+                if report.violations:
+                    raise SrefError(report.violations)
+                if member is not None:
+                    yield member
 
-        seen_ids: set[str] = set()
-        declared_paths: set[str] = set()
-        for index, entry in enumerate(declared):
-            path = f"manifest.json:recipes[{index}]"
-            if not isinstance(entry, dict):
-                continue
-            member = _read_member(
-                archive,
-                entry,
-                names,
-                seen_ids,
-                declared_paths,
-                report,
-                path,
-                budget,
-            )
+            _check_undeclared(names, declared_paths, report)
             if report.violations:
                 raise SrefError(report.violations)
-            if member is not None:
-                yield member
-
-        _check_undeclared(names, declared_paths, report)
-        if report.violations:
-            raise SrefError(report.violations)
     except budget_module.ExhaustedError as exhausted:
         report.add(exhausted.code, str(exhausted))
         raise SrefError(report.violations) from exhausted
@@ -140,30 +142,34 @@ def _open(
     data: bytes,
     budget: Budget,
     report: Report,
-) -> tuple[Any, dict[str, Any], list[Any], set[str]] | None:
+) -> tuple[zipfile.ZipFile, dict[str, Any], list[Any], set[str]] | None:
     """Everything a bundle has to establish before its first member is read."""
     limits = budget.limits
     archive = archive_module.open_archive(data, report, limits, bundle=True)
     if archive is None:
         return None
-    entries = archive_module.check_entries(archive, report, budget, bundle=True)
-    if entries is None:
-        return None
+    with ExitStack() as stack:
+        stack.enter_context(archive)
+        entries = archive_module.check_entries(archive, report, budget, bundle=True)
+        if entries is None:
+            return None
 
-    names = {entry.name for entry in entries}
-    if "manifest.json" not in names:
-        report.add("missing-bundle-manifest", "a bundle carries exactly one root manifest.json")
-        return None
+        names = {entry.name for entry in entries}
+        if "manifest.json" not in names:
+            report.add("missing-bundle-manifest", "a bundle carries exactly one root manifest.json")
+            return None
 
-    manifest = _read_manifest(archive, report, budget)
-    if manifest is None:
-        return None
+        manifest = _read_manifest(archive, report, budget)
+        if manifest is None:
+            return None
 
-    declared = manifest.get("recipes")
-    if not isinstance(declared, list) or not declared:
-        report.add("empty-bundle", "a bundle carries at least one recipe", "manifest.json")
-        return None
-    budget.spend_members(len(declared))
+        declared = manifest.get("recipes")
+        if not isinstance(declared, list) or not declared:
+            report.add("empty-bundle", "a bundle carries at least one recipe", "manifest.json")
+            return None
+        budget.spend_members(len(declared))
+        # The caller owns the open archive after successful preflight.
+        stack.pop_all()
     return archive, manifest, declared, names
 
 
@@ -172,25 +178,29 @@ def _validate(data: bytes, budget: Budget, report: Report) -> tuple[Bundle | Non
     if opened is None:
         return None, report
     archive, manifest, declared, names = opened
+    with archive:
+        collected: list[Member] = []
+        seen_ids: set[str] = set()
+        declared_paths: set[str] = set()
+        for index, entry in enumerate(declared):
+            path = f"manifest.json:recipes[{index}]"
+            if not isinstance(entry, dict):
+                continue
+            member = _read_member(
+                archive, entry, names, seen_ids, declared_paths, report, path, budget
+            )
+            if member is not None:
+                collected.append(member)
 
-    collected: list[Member] = []
-    seen_ids: set[str] = set()
-    declared_paths: set[str] = set()
-    for index, entry in enumerate(declared):
-        path = f"manifest.json:recipes[{index}]"
-        if not isinstance(entry, dict):
-            continue
-        member = _read_member(archive, entry, names, seen_ids, declared_paths, report, path, budget)
-        if member is not None:
-            collected.append(member)
-
-    _check_undeclared(names, declared_paths, report)
-    if report.violations:
-        return None, report
-    return Bundle(members=collected, manifest=manifest), report
+        _check_undeclared(names, declared_paths, report)
+        if report.violations:
+            return None, report
+        return Bundle(members=collected, manifest=manifest), report
 
 
-def _read_manifest(archive, report: Report, budget: Budget) -> dict[str, Any] | None:
+def _read_manifest(
+    archive: zipfile.ZipFile, report: Report, budget: Budget
+) -> dict[str, Any] | None:
     data, _ = archive_module.read_entry(
         archive, "manifest.json", budget.limits.json_bytes, budget, code="json-bytes-limit"
     )
@@ -238,7 +248,7 @@ def _read_manifest(archive, report: Report, budget: Budget) -> dict[str, Any] | 
 
 
 def _read_member(
-    archive,
+    archive: zipfile.ZipFile,
     entry: dict[str, Any],
     names: set[str],
     seen_ids: set[str],
@@ -315,7 +325,7 @@ def _read_member(
         return None
 
     recipe_id = opened.recipe.get("id")
-    if entry.get("recipe_id") != recipe_id:
+    if not isinstance(recipe_id, str) or entry.get("recipe_id") != recipe_id:
         report.add(
             "bundle-recipe-id-disagreement",
             f"the manifest says {entry.get('recipe_id')!r} and the member carries {recipe_id!r}",

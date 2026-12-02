@@ -8,6 +8,7 @@ python3 -m venv .venv
 python3 -m pip install '.[dev]' build
 python3 -m ruff check .
 python3 -m ruff format --check .
+python3 -m mypy
 python3 -m unittest discover -s tests -v
 ```
 

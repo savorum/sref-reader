@@ -20,7 +20,7 @@ from fractions import Fraction
 #: on untrusted input.
 UINT64_MAX = 2**64 - 1
 
-_UNSIGNED = re.compile(r"^(?:0|[1-9][0-9]*|[1-9][0-9]*/[1-9][0-9]*)$")
+_UNSIGNED = re.compile(r"^(?:0|[1-9][0-9]*|[1-9][0-9]*/[1-9][0-9]*)\Z")
 
 
 class NotCanonicalError(ValueError):

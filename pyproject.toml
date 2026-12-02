@@ -15,7 +15,7 @@ license = "MIT"
 dependencies = ["jsonschema>=4.18"]
 
 [project.optional-dependencies]
-dev = ["ruff"]
+dev = ["mypy==2.4.1", "ruff==0.17.6", "types-jsonschema==4.26.0.20261006"]
 
 [project.urls]
 Specification = "https://github.com/savorum/sref"
@@ -28,7 +28,12 @@ packages = ["sref_reader"]
 # cannot load its own schemas or unit registry. It ships in the wheel and the
 # sdist, and `tools/installed.py` checks that it did.
 [tool.setuptools.package-data]
-sref_reader = ["_vendor/**/*.json"]
+sref_reader = ["_vendor/**/*.json", "py.typed"]
+
+[tool.mypy]
+python_version = "3.10"
+strict = true
+files = ["sref_reader"]
 
 [tool.ruff]
 line-length = 100

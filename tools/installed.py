@@ -47,6 +47,9 @@ def main() -> int:
         LOGGER.error("imported the checkout at %s, not an installed distribution", installed)
         return 2
     LOGGER.info("sref_reader %s from %s", sref_reader.__version__, installed.parent)
+    if not (installed.parent / "py.typed").is_file():
+        LOGGER.error("the distribution does not mark sref_reader as typed")
+        return 1
 
     # The snapshot is the part a wheel loses, so read all of it, not just the
     # first file. Each load verifies its own digest.

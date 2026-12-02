@@ -49,7 +49,11 @@ class Budget:
 
     def spend_expanded(self, count: int, name: str) -> None:
         self.spent.expanded += count
-        if self.spent.expanded > self.limits.expanded_bytes:
+        self.check_expanded(0, name)
+
+    def check_expanded(self, count: int, name: str) -> None:
+        """Refuses `count` more expanded bytes without spending them."""
+        if self.spent.expanded + count > self.limits.expanded_bytes:
             raise ExhaustedError(
                 "expanded-bytes-limit",
                 f"{self.where(name)} expands beyond the reader's total limit for this operation",

@@ -11,6 +11,7 @@ the conformance manifest.
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 from typing import Any
@@ -27,12 +28,12 @@ from .registry import load as load_registry
 #: Section 6.1. Deliberately permissive about leading digits so a UUID needs no
 #: rewriting, and deliberately strict about everything that could become a path
 #: separator or a dot segment.
-PORTABLE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+PORTABLE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 
 #: Section 13. Three labels minimum: at least two for a reversed domain, then
 #: at least one the publisher chooses.
 EXTENSION_NAME = re.compile(
-    r"^x-[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?){2,}$",
+    r"^x-[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?){2,}\Z",
 )
 
 TIMING_KINDS = {
@@ -60,17 +61,20 @@ LEGACY_ASSET_ROLES = {
     "step-image": "legacy-step-image-role",
 }
 
-_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-_DATE_TIME = re.compile(r"^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$")
+_DATE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
+_DATE_TIME = re.compile(
+    r"^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?([Zz]|[+-][0-9]{2}:[0-9]{2})\Z"
+)
 _DURATION = re.compile(
-    r"^P(?!$)(\d+Y)?(\d+M)?(\d+W)?(\d+D)?(T(?!$)(\d+H)?(\d+M)?(\d+(\.\d+)?S)?)?$",
+    r"^P(?!\Z)([0-9]+Y)?([0-9]+M)?([0-9]+W)?([0-9]+D)?"
+    r"(T(?!\Z)([0-9]+H)?([0-9]+M)?([0-9]+(\.[0-9]+)?S)?)?\Z",
 )
 
 
 def read(data: bytes | str) -> dict[str, Any]:
     """Read one recipe document, raising if it is not acceptable."""
     document, report = validate(data)
-    if not report.valid:
+    if document is None or not report.valid:
         if any(code.startswith("unsupported-") for code in report.codes):
             raise UnsupportedVersionError(report.violations)
         raise SrefError(report.violations)
@@ -139,11 +143,16 @@ def validate(
         format_version=header.get("version"),
     )
     context.recipe_id = document.get("id")
-    # The prose checks run first so that a specific requirement is the first
-    # violation reported. The schema is a second gate for structural problems
-    # no rule here covers, and its findings belong after them.
-    _check_document(document, context)
-    schema_module.check(document, "recipe", report)
+    # Validate the schema first so structural errors are always recorded;
+    # semantic checks run afterward so specific requirement IDs stay primary.
+    structure = Report()
+    schema_module.check(document, "recipe", structure)
+    try:
+        _check_document(document, context)
+    except TypeError:
+        if not structure.violations:
+            raise
+    report.violations.extend(structure.violations)
     if not format_compatibility.newer:
         # Only a document declaring a newer version may carry members this
         # build does not define. One declaring the version this build
@@ -180,11 +189,15 @@ class _Context:
         self.recipe_id: Any = None
 
 
+@functools.cache
+def _cached_registry(release: str) -> Registry | None:
+    return load_registry(snapshot.units_for_release(release), Report())
+
+
 def _registry(report: Report, declared: object) -> Registry | None:
-    registry_report = Report()
-    registry = load_registry(snapshot.units(declared), registry_report)
+    registry = _cached_registry(snapshot.registry_release(declared))
     if registry is None:
-        report.add("malformed-registry", "the pinned unit registry did not load")
+        report.add("malformed-registry", "the pinned unit registry is invalid")
     return registry
 
 
@@ -221,8 +234,10 @@ def _check_document(document: dict[str, Any], context: _Context) -> None:
     _check_nutrition(document.get("nutrition"), context)
     _check_assets(document.get("assets"), context)
     _check_yield(document.get("yield"), context, "yield")
-    for index, assertion in enumerate(document.get("yields") or []):
-        _check_yield(assertion, context, f"yields[{index}]")
+    raw_yields = document.get("yields")
+    if isinstance(raw_yields, list):
+        for index, assertion in enumerate(raw_yields):
+            _check_yield(assertion, context, f"yields[{index}]")
     _check_times(document.get("times"), context)
     _check_ingredients(document.get("ingredient_sections"), context)
     _check_instructions(document.get("instruction_sections"), context)
@@ -293,10 +308,11 @@ def _check_authors(authors: Any, report: Report) -> None:
             # organization (section 6.4).
             report.add("legacy-string-author", "an author is an object with a name", path)
             continue
-        if not (author.get("name") or "").strip():
+        name = author.get("name")
+        if not _has_text(name):
             report.add("author-name-required", "an author credit needs a name", path)
         kind = author.get("kind")
-        if kind is not None and kind not in AUTHOR_KINDS:
+        if kind is not None and (not isinstance(kind, str) or kind not in AUTHOR_KINDS):
             report.add("unknown-author-kind", f"{kind!r} is not an author kind", f"{path}.kind")
         if author.get("kind_label") is not None and kind != "other":
             report.add(
@@ -309,13 +325,15 @@ def _check_authors(authors: Any, report: Report) -> None:
             report.add("absolute-author-url-required", "an author URL is absolute", f"{path}.url")
 
 
+def _has_text(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
 def _check_source(source: Any, report: Report) -> None:
     if not isinstance(source, dict):
         return
     identity = any(
-        (source.get(member) or "").strip()
-        for member in ("name", "url", "application", "attribution")
-        if isinstance(source.get(member), str)
+        _has_text(source.get(member)) for member in ("name", "url", "application", "attribution")
     )
     if not identity:
         report.add(
@@ -323,7 +341,7 @@ def _check_source(source: Any, report: Report) -> None:
             "a source names itself through name, url, application or attribution",
             "source",
         )
-    if source.get("source_id") and not (source.get("application") or "").strip():
+    if source.get("source_id") and not _has_text(source.get("application")):
         report.add(
             "source-application-required",
             "a source-local identifier needs the application that issued it",
@@ -624,7 +642,7 @@ def _check_claims(document: dict[str, Any], context: _Context) -> None:
                 f"{presence!r} is not contains, may_contain, or free_from",
                 f"{path}.presence",
             )
-        if not (declaration.get("substance") or "").strip():
+        if not _has_text(declaration.get("substance")):
             report.add(
                 "allergen-substance-required",
                 "an allergen declaration names its substance",
@@ -896,7 +914,7 @@ def _check_times(times: Any, context: _Context) -> None:
         kind = assertion.get("kind")
         if kind is not None and kind not in TIMING_KINDS:
             report.add("timing-unknown-kind", f"{kind!r} is not a timing kind", f"{path}.kind")
-        elif kind == "other" and not (assertion.get("label") or "").strip():
+        elif kind == "other" and not _has_text(assertion.get("label")):
             report.add(
                 "timing-other-without-label",
                 "`other` is not presentation text, so it carries a label",
@@ -1099,7 +1117,7 @@ def _check_normalization(ingredient: dict[str, Any], report: Report, path: str) 
     if not isinstance(normalization, dict):
         return
     method = normalization.get("method")
-    if method is not None and method not in NORMALIZATION_METHODS:
+    if method is not None and (not isinstance(method, str) or method not in NORMALIZATION_METHODS):
         report.add(
             "unknown-normalization-method",
             f"{method!r} is not a method",
@@ -1107,9 +1125,8 @@ def _check_normalization(ingredient: dict[str, Any], report: Report, path: str) 
         )
         return
     # A derived reading is only auditable beside the text it was derived from.
-    if (
-        method in {"extracted", "inferred", "unresolved"}
-        and not (ingredient.get("source_text") or "").strip()
+    if method in {"extracted", "inferred", "unresolved"} and not _has_text(
+        ingredient.get("source_text")
     ):
         report.add(
             "normalization-source-required",
@@ -1160,7 +1177,7 @@ def _check_step(step: Any, context: _Context, step_ids: set[str], path: str) -> 
         step_ids.add(step_id)
         _check_id(step_id, report, f"{path}.id")
 
-    if not (step.get("text") or "").strip():
+    if not _has_text(step.get("text")):
         # A title is a heading. Instruction text is what the cook follows, and
         # a step that has only a heading has not said what to do.
         report.add("step-text-required", "a step's instruction text is required", f"{path}.text")

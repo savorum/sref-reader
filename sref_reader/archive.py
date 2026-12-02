@@ -1,26 +1,16 @@
-"""Safe ZIP handling shared by packages and bundles (specification section 15).
-
-Everything here runs before a single byte is extracted. A package is data from
-somewhere else, and the ZIP format offers several ways to make a reader write
-outside where it meant to: absolute paths, `..` segments, backslashes that only
-some platforms treat as separators, drive letters, symbolic links, and entries
-whose declared size bears no relation to what they expand to.
-
-The rule this module keeps is that an archive path is never joined to a
-destination path until it has been proven safe, and that digests are computed
-from the bytes actually read rather than trusted from archive metadata. A CRC
-in a ZIP header is written by whoever built the archive.
-"""
+"""ZIP path validation, decompression limits, and digests for packages and bundles."""
 
 from __future__ import annotations
 
 import contextlib
 import hashlib
+import io
 import re
+import unicodedata
 import zipfile
 import zlib
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from .budget import Budget, ExhaustedError
 from .limits import DEFAULT, Limits
@@ -52,6 +42,32 @@ class Entry:
     compressed_size: int
 
 
+def _preflight_entries(data: bytes, maximum: int) -> bool:
+    """Return False when the ZIP EOCD declares more than `maximum` entries."""
+    end_size = 22
+    if len(data) < end_size:
+        return True
+    # Match zipfile's record selection, including archives with trailing bytes.
+    end = len(data) - end_size
+    if data[end : end + 4] != b"PK\x05\x06" or data[-2:] != b"\x00\x00":
+        end = data.rfind(b"PK\x05\x06", max(0, end - 0x10000))
+    if end < 0 or end + end_size > len(data):
+        return True
+    entries = int.from_bytes(data[end + 10 : end + 12], "little")
+    locator = end - 20
+    if locator >= 56 and data[locator : locator + 4] == b"PK\x06\x07":
+        zip64_offset = int.from_bytes(data[locator + 8 : locator + 16], "little")
+        # zipfile versions can use either the locator offset or the adjacent record.
+        zip64_counts = [
+            int.from_bytes(data[offset + 32 : offset + 40], "little")
+            for offset in {zip64_offset, locator - 56}
+            if offset + 56 <= locator and data[offset : offset + 4] == b"PK\x06\x06"
+        ]
+        if zip64_counts:
+            entries = max(zip64_counts)
+    return entries <= maximum
+
+
 def open_archive(
     data: bytes,
     report: Report,
@@ -59,16 +75,18 @@ def open_archive(
     *,
     bundle: bool = False,
 ) -> zipfile.ZipFile | None:
-    """Open an archive after checking everything that does not need its bytes."""
+    """Check the archive size and declared entry count before opening it."""
     ceiling = limits.bundle_bytes if bundle else limits.archive_bytes
     invalid = "invalid-zip-bundle" if bundle else "invalid-zip"
     if len(data) > ceiling:
-        # A reader policy limit, so `resource-limit` rather than `invalid-zip`.
         report.add("archive-bytes-limit", "archive exceeds the reader's size limit")
+        return None
+    if not _preflight_entries(data, limits.entries):
+        report.add("archive-entries-limit", "archive exceeds the reader's entry limit")
         return None
     try:
         archive = zipfile.ZipFile(_BytesReader(data))
-    except zipfile.BadZipFile as exc:
+    except (EOFError, OSError, RuntimeError, ValueError, zipfile.BadZipFile) as exc:
         report.add(invalid, f"not a readable ZIP archive: {exc}")
         return None
     return archive
@@ -81,11 +99,10 @@ def check_entries(
     *,
     bundle: bool = False,
 ) -> list[Entry] | None:
-    """Validate the central directory. Returns the regular-file entries.
+    """Validate the central directory and return its regular-file entries.
 
-    Entry counts and expanded bytes are charged to the operation's budget
-    rather than counted per archive, so a bundle's members draw down one
-    allowance between them instead of receiving a fresh one each.
+    Bundle members share one entry budget. Declared sizes support early refusal,
+    and `read_entry` charges the expanded bytes.
     """
     limits = budget.limits
     infos = archive.infolist()
@@ -93,6 +110,7 @@ def check_entries(
 
     entries: list[Entry] = []
     seen: set[str] = set()
+    declared = 0
     for info in infos:
         name = info.filename
         if len(name) > limits.path_length:
@@ -114,10 +132,10 @@ def check_entries(
             report.add("nonregular-archive-entry", f"{name!r} is not a regular file")
             return None
 
-        normalized = name.casefold()
+        normalized = unicodedata.normalize("NFC", name).casefold()
         if normalized in seen:
-            # Compared case-insensitively because two entries differing only in
-            # case collide on the filesystems most readers extract onto.
+            # NFC + casefold catches paths that collide on case-insensitive or
+            # Unicode-normalizing filesystems.
             report.add("duplicate-archive-entry", f"{name!r} appears more than once")
             return None
         seen.add(normalized)
@@ -125,7 +143,8 @@ def check_entries(
         if info.file_size > limits.bytes_per_entry:
             report.add("entry-bytes-limit", f"{name!r} expands beyond the per-entry limit")
             return None
-        budget.spend_expanded(info.file_size, name)
+        declared += info.file_size
+        budget.check_expanded(declared, name)
         if (
             info.compress_size > 0
             and info.file_size / info.compress_size > limits.compression_ratio
@@ -147,18 +166,18 @@ def read_entry(
     *,
     code: str = "entry-bytes-limit",
 ) -> tuple[bytes, str]:
-    """Read one entry, computing its digest from the bytes actually read.
+    """Read and hash one entry under the decompression limits.
 
-    The declared size is checked against what was read rather than believed, so
-    an entry whose header understates its content cannot smuggle bytes past a
-    limit.
-
-    `code` names the limit being enforced, which only the caller knows.
+    `code` identifies the caller's per-entry byte limit.
     """
     digest = hashlib.sha256()
     chunks: list[bytes] = []
     total = 0
+    ratio = (budget.limits if budget is not None else DEFAULT).compression_ratio
     with _unreadable(name):
+        compressed = archive.getinfo(name).compress_size
+        if isinstance(archive.fp, _BytesReader) and compressed > archive.fp.size:
+            raise UnreadableEntryError(name, ValueError("compressed size exceeds archive size"))
         stream = archive.open(name)
     with stream:
         while True:
@@ -168,17 +187,20 @@ def read_entry(
                 break
             total += len(chunk)
             if total > limit:
-                # What was actually read counts, not the header's claim.
                 raise ArchiveTooLargeError(budget.where(name) if budget is not None else name, code)
+            if total > compressed * ratio:
+                where = budget.where(name) if budget is not None else name
+                raise ExhaustedError(
+                    "compression-ratio-limit", f"{where!r} expands more than {ratio}:1"
+                )
+            if budget is not None:
+                budget.spend_expanded(len(chunk), name)
             digest.update(chunk)
             chunks.append(chunk)
     return b"".join(chunks), digest.hexdigest()
 
 
-#: What `zipfile` raises for an entry whose bytes cannot be decoded: a bad
-#: header or CRC, corrupt compressed data, truncation, an unsupported method,
-#: or encryption.
-_DECODE_FAILURES = (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError)
+_DECODE_FAILURES = (zipfile.BadZipFile, zlib.error, EOFError, OSError, RuntimeError, ValueError)
 
 
 class UnreadableEntryError(Exception):
@@ -251,11 +273,10 @@ class _BytesReader:
     """A minimal seekable reader so zipfile never sees a filesystem path."""
 
     def __init__(self, data: bytes) -> None:
-        import io
-
+        self.size = len(data)
         self._stream = io.BytesIO(data)
 
-    def __getattr__(self, name: str):  # pragma: no cover - delegation
+    def __getattr__(self, name: str) -> Any:  # pragma: no cover - delegation
         return getattr(self._stream, name)
 
 

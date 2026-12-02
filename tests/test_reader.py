@@ -17,6 +17,7 @@ import sys
 import unittest
 import zipfile
 from importlib import resources
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
@@ -59,6 +60,13 @@ class StrictJSON(unittest.TestCase):
         with self.assertRaises(jsonio.JSONRejectedError) as caught:
             jsonio.loads(b'{"a":1e1000000}')
         self.assertEqual(caught.exception.code, "nonfinite-json-number")
+
+    def test_only_json_whitespace_is_accepted_around_a_value(self):
+        self.assertEqual(jsonio.loads(" \t\r\n{} \t\r\n"), {})
+        for whitespace in ("\u00a0", "\x0c"):
+            for text in (f"{whitespace}{{}}", f"{{}}{whitespace}"):
+                with self.subTest(text=text), self.assertRaises(jsonio.JSONRejectedError):
+                    jsonio.loads(text)
 
 
 def nested(depth: int) -> str:
@@ -236,6 +244,19 @@ class Versions(unittest.TestCase):
 class RegistrySnapshots(unittest.TestCase):
     """A document is checked against the registry snapshot it names."""
 
+    def test_compatible_registry_versions_share_the_vendored_cache_entry(self):
+        from sref_reader import recipe as recipe_module
+
+        clear_cache = recipe_module._cached_registry.cache_clear  # noqa: SLF001
+        clear_cache()
+        self.addCleanup(clear_cache)
+        with mock.patch.object(recipe_module, "load_registry", wraps=registry_module.load) as load:
+            for version in ("0.3.0", "0.4.1", "0.4.2"):
+                data = document(sref={"version": "0.5.0", "unit_registry": version})
+                _, report = sref_reader.validate_recipe(data)
+                self.assertTrue(report.valid, report.codes)
+        load.assert_called_once()
+
     def body(self, registry: str) -> bytes:
         return document(
             sref={"version": "0.5.0", "unit_registry": registry},
@@ -390,6 +411,131 @@ class ArchiveSafety(unittest.TestCase):
         # A ceiling this caller chose, not a claim that the archive is broken.
         self.assertEqual(report.category, "resource-limit")
 
+    def test_expanded_bytes_are_charged_as_they_are_read(self):
+        from sref_reader import archive as archive_module
+        from sref_reader.budget import Budget
+
+        data = self._archive({"recipe.json": b"x" * 1000})
+        budget = Budget()
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            archive_module.read_entry(archive, "recipe.json", 4096, budget)
+        self.assertEqual(budget.spent.expanded, 1000)
+
+    def test_declared_sizes_do_not_spend_the_allowance(self):
+        from sref_reader import archive as archive_module
+        from sref_reader.budget import Budget
+
+        data = self._archive({"a.json": b"{}", "b.json": b"{}"})
+        budget = Budget()
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            archive_module.check_entries(archive, Report(), budget)
+        self.assertEqual(budget.spent.expanded, 0)
+
+    def test_entry_limit_applies_before_opening_an_archive_with_trailing_bytes(self):
+        data = self._archive({"manifest.json": b"{}", "recipe.json": b"{}"}) + b"trailer"
+        with mock.patch.object(zipfile, "ZipFile") as open_zip:
+            _, report = sref_reader.validate_package(data, sref_reader.Limits(entries=1))
+        self.assertIn("archive-entries-limit", report.codes)
+        open_zip.assert_not_called()
+
+    def test_archive_seek_errors_become_entry_diagnostics(self):
+        from sref_reader import archive as archive_module
+
+        with zipfile.ZipFile(io.BytesIO(self._archive({"recipe.json": b"{}"}))) as archive:
+            for error in (ValueError("invalid seek"), OSError("seek failed")):
+                with (
+                    self.subTest(error=error),
+                    mock.patch.object(archive, "open", side_effect=error),
+                    self.assertRaises(archive_module.UnreadableEntryError),
+                ):
+                    archive_module.read_entry(archive, "recipe.json", 1024)
+
+    def test_bundle_closes_archives_when_preflight_fails(self):
+        from sref_reader import archive as archive_module
+
+        for entries, limits in (
+            ({"recipe.json": b"{}"}, sref_reader.DEFAULT_LIMITS),
+            ({"manifest.json": b"{}", "recipe.json": b"{}"}, sref_reader.Limits(entries=1)),
+        ):
+            with (
+                self.subTest(entries=entries),
+                zipfile.ZipFile(io.BytesIO(self._archive(entries))) as archive,
+            ):
+                with mock.patch.object(archive_module, "open_archive", return_value=archive):
+                    _, report = sref_reader.validate_bundle(b"", limits)
+                self.assertFalse(report.valid)
+                self.assertIsNone(archive.fp)
+
+
+class StrictSyntax(unittest.TestCase):
+    def test_a_trailing_newline_does_not_satisfy_an_anchored_pattern(self):
+        _, report = sref_reader.validate_recipe(document(id="minimal\n"))
+        self.assertFalse(report.valid)
+
+    def test_only_ascii_digits_are_version_digits(self):
+        self.assertIsNone(versions.parse("\uff11.0.0"))
+        self.assertIsNone(versions.parse("1.\u0660.0"))
+
+    def test_a_member_of_the_wrong_type_is_reported_rather_than_raised(self):
+        body = json.loads(json.dumps(MINIMAL))
+        body["instruction_sections"][0]["steps"][0]["text"] = 1
+        body["ingredient_sections"][0]["ingredients"] = 1
+        _, report = sref_reader.validate_recipe(json.dumps(body).encode())
+        self.assertFalse(report.valid)
+
+    def test_schema_only_pattern_rejects_trailing_newline(self):
+        body = json.loads(json.dumps(MINIMAL))
+        body["assets"] = [
+            {
+                "id": "a1",
+                "path": "assets/a1.bin",
+                "media_type": "image/png\n",
+                "sha256": "0" * 64,
+                "size": 1,
+            }
+        ]
+        _, report = sref_reader.validate_recipe(json.dumps(body).encode())
+        self.assertFalse(report.valid)
+
+    def test_bcp47_allows_private_use_singletons_and_rejects_duplicate_variants(self):
+        from sref_reader.language import well_formed_bcp47
+
+        self.assertTrue(well_formed_bcp47("en-x-x"))
+        self.assertTrue(well_formed_bcp47("en-u-ca-gregory-x-u"))
+        self.assertTrue(well_formed_bcp47("en-X-foo"))
+        self.assertTrue(well_formed_bcp47("X-foo"))
+        self.assertFalse(well_formed_bcp47("en-scotland-SCOTLAND"))
+        self.assertFalse(well_formed_bcp47("en-a-foo-A-bar"))
+
+    def test_version_0_2_yield_with_extension_is_valid(self):
+        body = json.loads(json.dumps(MINIMAL))
+        body["sref"] = {"version": "0.2.0", "unit_registry": "0.1.0"}
+        body["yield"] = {"quantity": {"amount": {"value": "2"}}}
+        body["x-org.example.note"] = "ok"
+        _, report = sref_reader.validate_recipe(json.dumps(body).encode())
+        self.assertTrue(report.valid, report.codes)
+
+    def test_malformed_package_manifest_recipe_string_does_not_raise(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("recipe.json", json.dumps(MINIMAL))
+            zf.writestr(
+                "manifest.json",
+                json.dumps({"sref_package": {"version": "0.1.0"}, "recipe": "evil", "assets": 1}),
+            )
+        _, report = sref_reader.validate_package(buf.getvalue())
+        self.assertFalse(report.valid)
+
+    def test_nfc_and_nfd_archive_paths_collide(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("recipe.json", json.dumps(MINIMAL))
+            zf.writestr("manifest.json", "{}")
+            zf.writestr("assets/caf\u00e9.bin", b"1")
+            zf.writestr("assets/cafe\u0301.bin", b"2")
+        _, report = sref_reader.validate_package(buf.getvalue())
+        self.assertIn("duplicate-archive-entry", report.codes)
+
 
 class Units(unittest.TestCase):
     def setUp(self):
@@ -431,6 +577,22 @@ class Units(unittest.TestCase):
         report = Report()
         self.assertIsNotNone(registry_module.load(snapshot.units(), report))
         self.assertTrue(report.valid, report.codes)
+
+    def test_affine_offsets_and_base_references_are_validated(self):
+        for changes, code in (
+            ({"offset": "2/4"}, "unreduced-rational"),
+            ({"base_unit": "mass.gram"}, "incompatible-unit-base"),
+            ({"base_unit": "count.clove"}, "incompatible-unit-base"),
+        ):
+            with self.subTest(changes=changes):
+                registry = json.loads(json.dumps(snapshot.units()))
+                fahrenheit = next(
+                    u for u in registry["units"] if u["id"] == "temperature.fahrenheit"
+                )
+                fahrenheit["definition"].update(changes)
+                report = Report()
+                self.assertIsNone(registry_module.load(registry, report))
+                self.assertIn(code, report.codes)
 
     @staticmethod
     def two_cups(first_forms, second_forms):
@@ -1070,6 +1232,12 @@ class VersionScopedMembers(unittest.TestCase):
         )
         self.assertTrue(report.valid, report.codes)
         self.assertEqual(recipe["future_standard_field"], {"value": 4})
+
+    def test_a_newer_version_still_validates_closed_vocabularies(self):
+        _, report = sref_reader.validate_recipe(
+            self.document(version="0.6.0", authors=[{"name": "Author", "kind": "future"}])
+        )
+        self.assertIn("unknown-author-kind", report.codes)
 
     def test_an_extension_is_accepted_at_the_declared_version(self):
         _recipe, report = sref_reader.validate_recipe(

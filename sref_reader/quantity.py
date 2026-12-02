@@ -210,7 +210,8 @@ def check_temperature(
             f"{kind!r} is not a standardized temperature purpose",
             f"{path}.purpose.kind",
         )
-    elif kind == "other" and not (purpose.get("label") or "").strip():
+    label = purpose.get("label")
+    if kind == "other" and (not isinstance(label, str) or not label.strip()):
         report.add(
             "temperature-purpose-other-label-required",
             "`other` carries the source's own wording as a label",

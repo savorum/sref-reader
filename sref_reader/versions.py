@@ -33,7 +33,7 @@ def parse(version: object) -> tuple[int, int, int] | None:
         return None
     numbers = []
     for part in parts:
-        if not part.isdigit() or (len(part) > 1 and part.startswith("0")):
+        if not part.isascii() or not part.isdigit() or (len(part) > 1 and part.startswith("0")):
             return None
         numbers.append(int(part))
     return numbers[0], numbers[1], numbers[2]

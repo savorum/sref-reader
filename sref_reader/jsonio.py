@@ -25,12 +25,15 @@ from typing import TYPE_CHECKING, Any
 from .limits import DEFAULT as _DEFAULT_LIMITS
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from .errors import Report
 
 #: A document is decoded as text; these are the C0 characters that may never
 #: appear unescaped in a JSON string SREF accepts (section 6.2 permits tab,
 #: line feed and carriage return only where the schema allows them).
 _FORBIDDEN_TEXT = {chr(code) for code in range(0x20)} - {"\t", "\n", "\r"}
+_JSON_WHITESPACE = " \t\r\n"
 
 
 class JSONRejectedError(Exception):
@@ -68,6 +71,7 @@ def value_depth(value: Any, limit: int) -> int:
     pending = [(value, 1)]
     while pending:
         item, depth = pending.pop()
+        children: Iterable[Any]
         if isinstance(item, dict):
             children = item.values()
         elif isinstance(item, list):
@@ -124,8 +128,9 @@ def loads(
         parse_constant=_reject_constant,
         parse_float=_parse_finite_float,
     )
+    text = text.lstrip(_JSON_WHITESPACE)
     try:
-        value, end = decoder.raw_decode(text.lstrip())
+        value, end = decoder.raw_decode(text)
     except JSONRejectedError:
         raise
     except RecursionError as exc:
@@ -135,12 +140,10 @@ def loads(
     except ValueError as exc:
         raise JSONRejectedError("malformed-package-json", f"malformed JSON: {exc}") from exc
 
-    # A second top-level value is a second document, not trailing content.
-    remainder = text.lstrip()[end:].strip()
-    if remainder:
+    if text[end:].strip(_JSON_WHITESPACE):
         raise JSONRejectedError(
             "trailing-json-value",
-            "a second top-level JSON value follows the first",
+            "unexpected content follows the JSON value",
         )
     return value
 

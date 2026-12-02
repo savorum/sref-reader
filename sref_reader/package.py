@@ -24,6 +24,8 @@ from .errors import Report, SrefError
 from .limits import DEFAULT, Limits
 
 if TYPE_CHECKING:
+    import zipfile
+
     from .budget import Budget
 
 #: Reading a package's own JSON reports different categories from reading a
@@ -82,51 +84,55 @@ def _validate_within(data: bytes, budget: Budget, report: Report) -> tuple[Packa
     archive = archive_module.open_archive(data, report, limits)
     if archive is None:
         return None, report
-    entries = archive_module.check_entries(archive, report, budget)
-    if entries is None:
-        return None, report
+    with archive:
+        entries = archive_module.check_entries(archive, report, budget)
+        if entries is None:
+            return None, report
 
-    names = {entry.name: entry for entry in entries}
-    if "manifest.json" not in names:
-        report.add("missing-manifest", "a package carries exactly one root manifest.json")
-        return None, report
-    if "recipe.json" not in names:
-        report.add("missing-recipe", "a package carries exactly one root recipe.json")
-        return None, report
+        names = {entry.name: entry for entry in entries}
+        if "manifest.json" not in names:
+            report.add("missing-manifest", "a package carries exactly one root manifest.json")
+            return None, report
+        if "recipe.json" not in names:
+            report.add("missing-recipe", "a package carries exactly one root recipe.json")
+            return None, report
 
-    manifest = _read_manifest(archive, report, budget)
-    if manifest is None:
-        return None, report
+        manifest = _read_manifest(archive, report, budget)
+        if manifest is None:
+            return None, report
 
-    declared_recipe = manifest.get("recipe") or {}
-    recipe_bytes, recipe_digest = archive_module.read_entry(
-        archive,
-        "recipe.json",
-        limits.json_bytes,
-        budget,
-        code="json-bytes-limit",
-    )
-    if declared_recipe.get("sha256") != recipe_digest:
-        report.add(
-            "recipe-digest-mismatch",
-            "recipe.json does not match the digest the manifest records",
+        raw_declared_recipe = manifest.get("recipe")
+        declared_recipe = raw_declared_recipe if isinstance(raw_declared_recipe, dict) else {}
+        recipe_bytes, recipe_digest = archive_module.read_entry(
+            archive,
+            "recipe.json",
+            limits.json_bytes,
+            budget,
+            code="json-bytes-limit",
         )
-    if declared_recipe.get("size") != len(recipe_bytes):
-        report.add("recipe-digest-mismatch", "recipe.json is not the size the manifest records")
+        if declared_recipe.get("sha256") != recipe_digest:
+            report.add(
+                "recipe-digest-mismatch",
+                "recipe.json does not match the digest the manifest records",
+            )
+        if declared_recipe.get("size") != len(recipe_bytes):
+            report.add("recipe-digest-mismatch", "recipe.json is not the size the manifest records")
 
-    document, recipe_report = recipe_module.validate(recipe_bytes, max_depth=limits.json_depth)
-    report.violations.extend(recipe_report.violations)
-    if document is None:
-        return None, report
+        document, recipe_report = recipe_module.validate(recipe_bytes, max_depth=limits.json_depth)
+        report.violations.extend(recipe_report.violations)
+        if document is None:
+            return None, report
 
-    assets = _check_assets(archive, document, manifest, names, report, budget)
-    _check_undeclared(names, document, report)
-    if report.violations:
-        return None, report
-    return Package(recipe=document, assets=assets, manifest=manifest), report
+        assets = _check_assets(archive, document, manifest, names, report, budget)
+        _check_undeclared(names, document, report)
+        if report.violations:
+            return None, report
+        return Package(recipe=document, assets=assets, manifest=manifest), report
 
 
-def _read_manifest(archive, report: Report, budget: Budget) -> dict[str, Any] | None:
+def _read_manifest(
+    archive: zipfile.ZipFile, report: Report, budget: Budget
+) -> dict[str, Any] | None:
     data, _ = archive_module.read_entry(
         archive, "manifest.json", budget.limits.json_bytes, budget, code="json-bytes-limit"
     )
@@ -165,7 +171,7 @@ def _read_manifest(archive, report: Report, budget: Budget) -> dict[str, Any] | 
 
 
 def _check_assets(
-    archive,
+    archive: zipfile.ZipFile,
     document: dict[str, Any],
     manifest: dict[str, Any],
     names: dict[str, archive_module.Entry],
@@ -178,11 +184,15 @@ def _check_assets(
     exact on every field, because a manifest that records a different digest
     from the recipe leaves undefined which one a consumer should believe.
     """
-    declared = {
-        asset.get("id"): asset for asset in document.get("assets") or [] if isinstance(asset, dict)
+    raw_doc_assets = document.get("assets")
+    doc_assets = raw_doc_assets if isinstance(raw_doc_assets, list) else []
+    declared: dict[Any, dict[str, Any]] = {
+        asset.get("id"): asset for asset in doc_assets if isinstance(asset, dict)
     }
-    manifest_assets: dict[str, dict[str, Any]] = {}
-    for entry in manifest.get("assets") or []:
+    raw_manifest_assets = manifest.get("assets")
+    manifest_asset_list = raw_manifest_assets if isinstance(raw_manifest_assets, list) else []
+    manifest_assets: dict[Any, dict[str, Any]] = {}
+    for entry in manifest_asset_list:
         if not isinstance(entry, dict):
             continue
         asset_id = entry.get("id")
@@ -241,11 +251,13 @@ def _check_undeclared(
     report: Report,
 ) -> None:
     """Nothing rides along that the recipe did not declare."""
+    raw_doc_assets = document.get("assets")
+    doc_assets = raw_doc_assets if isinstance(raw_doc_assets, list) else []
     allowed = {"manifest.json", "recipe.json"}
     allowed |= {
-        asset.get("path")
-        for asset in document.get("assets") or []
-        if isinstance(asset, dict) and isinstance(asset.get("path"), str)
+        path
+        for asset in doc_assets
+        if isinstance(asset, dict) and isinstance(path := asset.get("path"), str)
     }
     for name in names:
         if name not in allowed:

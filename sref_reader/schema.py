@@ -14,10 +14,63 @@ gets the generic code, and `Report.primary` prefers a specific one.
 from __future__ import annotations
 
 import functools
-from typing import Any
+import re
+from typing import TYPE_CHECKING, Any
 
 from . import snapshot
 from .errors import GENERIC_STRUCTURAL, Report
+
+if TYPE_CHECKING:
+    from jsonschema import Draft202012Validator
+
+
+@functools.cache
+def _compile_pattern(pattern: str) -> re.Pattern[str]:
+    """Rewrite unescaped `$` outside character classes to `\\Z` for ECMA-262 matching."""
+    out: list[str] = []
+    in_class = False
+    escaped = False
+    for ch in pattern:
+        if escaped:
+            out.append(ch)
+            escaped = False
+            continue
+        if ch == "\\":
+            out.append(ch)
+            escaped = True
+            continue
+        if ch == "[" and not in_class:
+            in_class = True
+            out.append(ch)
+            continue
+        if ch == "]" and in_class:
+            in_class = False
+            out.append(ch)
+            continue
+        if ch == "$" and not in_class:
+            out.append(r"\Z")
+            continue
+        out.append(ch)
+    return re.compile("".join(out))
+
+
+@functools.cache
+def _strict_validator_class() -> Any:
+    try:
+        import jsonschema
+        from jsonschema import ValidationError, validators
+    except ImportError:  # pragma: no cover - optional hardening
+        return None
+
+    def strict_pattern(_validator: Any, patrn: str, instance: Any, _schema: Any) -> Any:
+        if isinstance(instance, str) and not _compile_pattern(patrn).search(instance):
+            yield ValidationError(f"{instance!r} does not match {patrn!r}")
+
+    # types-jsonschema leaves extend() unannotated.
+    return validators.extend(  # type: ignore[no-untyped-call]
+        jsonschema.Draft202012Validator, {"pattern": strict_pattern}
+    )
+
 
 #: The pinned schemas, by the name a caller asks for.
 _SCHEMAS = {
@@ -54,12 +107,12 @@ def check(
 
 
 @functools.cache
-def _validator(name: str):
-    try:
-        import jsonschema
-    except ImportError:  # pragma: no cover - optional hardening
+def _validator(name: str) -> Draft202012Validator | None:
+    cls = _strict_validator_class()
+    if cls is None:
         return None
-    return jsonschema.Draft202012Validator(_SCHEMAS[name]())
+    validator: Draft202012Validator = cls(_SCHEMAS[name]())
+    return validator
 
 
 #: The category for a member the declared version does not define. Named for
@@ -89,19 +142,20 @@ def check_version_scoped_members(
             continue
         path = ".".join(str(part) for part in error.absolute_path)
         if not path and isinstance(document, dict):
-            unexpected = set(document) - set(_closed_recipe_properties())
+            known = set(_closed_recipe_properties())
+            unexpected = {key for key in document if key not in known and not key.startswith("x-")}
             if unexpected and unexpected <= allowed:
                 continue
         report.add(VERSION_SCOPED_MEMBER, error.message, path)
 
 
 @functools.cache
-def _closed_recipe_validator():
-    try:
-        import jsonschema
-    except ImportError:  # pragma: no cover - optional hardening
+def _closed_recipe_validator() -> Draft202012Validator | None:
+    cls = _strict_validator_class()
+    if cls is None:
         return None
-    return jsonschema.Draft202012Validator(_closed(snapshot.recipe_schema()))
+    validator: Draft202012Validator = cls(_closed(snapshot.recipe_schema()))
+    return validator
 
 
 def _closed(node: Any) -> Any:

@@ -59,8 +59,9 @@ and unit-registry versions it implements. The three numbers are independent.
 The vendored SREF snapshots (0.4.0 and 0.5.0) are loaded through
 `importlib.resources` and checked against their manifest digests; altered bytes
 fail to load. Documents are checked against their declared registry, the
-schema, and the semantic and archive rules the schema cannot express. A document from a compatible newer SREF version keeps its
-unrecognized members and extensions, and no meaning is invented for them.
+schema, and the semantic and archive rules the schema cannot express. A document
+from a compatible newer SREF version keeps its unrecognized members and
+extensions. Existing closed vocabularies apply throughout a compatibility line.
 
 ## Contributing
 

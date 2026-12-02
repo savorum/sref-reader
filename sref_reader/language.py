@@ -17,10 +17,10 @@ _LANGTAG = re.compile(
       (?:-(?:[A-Za-z]{2}|[0-9]{3}))?                                      # region
       (?:-(?:[A-Za-z0-9]{5,8}|[0-9][A-Za-z0-9]{3}))*                      # variants
       (?:-[0-9A-WY-Za-wy-z](?:-[A-Za-z0-9]{2,8})+)*                       # extensions
-      (?:-x(?:-[A-Za-z0-9]{1,8})+)?                                       # private use
-      |x(?:-[A-Za-z0-9]{1,8})+                                            # private use only
+      (?:-[Xx](?:-[A-Za-z0-9]{1,8})+)?                                       # private use
+      |[Xx](?:-[A-Za-z0-9]{1,8})+                                            # private use only
     )
-    $""",
+    \Z""",
     re.VERBOSE,
 )
 
@@ -59,6 +59,9 @@ _GRANDFATHERED = {
 }
 
 
+_VARIANT_RE = re.compile(r"^(?:[A-Za-z0-9]{5,8}|[0-9][A-Za-z0-9]{3})\Z")
+
+
 def well_formed_bcp47(tag: object) -> bool:
     if not isinstance(tag, str) or not tag:
         return False
@@ -66,7 +69,22 @@ def well_formed_bcp47(tag: object) -> bool:
         return True
     if not _LANGTAG.match(tag):
         return False
-    # Duplicate singleton extensions would make the tag ambiguous.
+    # Duplicate extension singletons and duplicate variant subtags violate RFC 5646 §2.2.9.
     parts = tag.split("-")
-    singletons = [part for part in parts if len(part) == 1]
-    return len(singletons) == len({part.casefold() for part in singletons})
+    if parts[0].casefold() == "x":
+        return True
+    seen_singletons: set[str] = set()
+    seen_variants: set[str] = set()
+    for part in parts[1:]:
+        lower = part.casefold()
+        if len(part) == 1:
+            if lower == "x":
+                break
+            if lower in seen_singletons:
+                return False
+            seen_singletons.add(lower)
+        elif not seen_singletons and _VARIANT_RE.match(part):
+            if lower in seen_variants:
+                return False
+            seen_variants.add(lower)
+    return True

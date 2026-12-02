@@ -16,7 +16,15 @@ import functools
 import hashlib
 import json
 from importlib import resources
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    import sys
+
+    if sys.version_info >= (3, 11):
+        from importlib.resources.abc import Traversable
+    else:
+        from importlib.abc import Traversable
 
 #: The vendored releases, oldest first. Each sits in `_vendor/sref-<version>`,
 #: so a later one arrives beside it rather than overwriting it.
@@ -53,7 +61,7 @@ class SnapshotMismatchError(SnapshotCorruptError):
         super().__init__(f"{name} does not match the digest the snapshot recorded")
 
 
-def _resource(name: str, release: str):
+def _resource(name: str, release: str) -> Traversable:
     """Address one file in the snapshot.
 
     Joined a segment at a time because a resource is not a filesystem path,
@@ -73,7 +81,8 @@ def manifest(release: str = LATEST) -> dict[str, Any]:
     except FileNotFoundError as exc:
         # A build that shipped the modules without the data.
         raise SnapshotMissingError from exc
-    return json.loads(text)
+    loaded: dict[str, Any] = json.loads(text)
+    return loaded
 
 
 @functools.cache
@@ -106,10 +115,17 @@ def bundle_manifest_schema() -> Any:
     return load("schema/bundle-manifest.schema.json")
 
 
-@functools.cache
-def units(registry_version: object = None) -> Any:
-    """The registry snapshot a document names, or the latest for any other."""
+def registry_release(registry_version: object) -> str:
     for release in RELEASES:
         if manifest(release)["unit_registry_version"] == registry_version:
-            return load("registry/units.json", release)
-    return load("registry/units.json")
+            return release
+    return LATEST
+
+
+def units_for_release(release: str) -> Any:
+    return load("registry/units.json", release)
+
+
+def units(registry_version: object = None) -> Any:
+    """The registry snapshot a document names, with the latest as fallback."""
+    return units_for_release(registry_release(registry_version))
