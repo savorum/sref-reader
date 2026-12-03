@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 #: The vendored releases, oldest first. Each sits in `_vendor/sref-<version>`,
 #: so a later one arrives beside it rather than overwriting it.
-RELEASES = ("0.4.0", "0.5.0")
+RELEASES = ("0.4.0", "0.5.0", "0.6.0")
 LATEST = RELEASES[-1]
 
 
@@ -116,10 +116,14 @@ def bundle_manifest_schema() -> Any:
 
 
 def registry_release(registry_version: object) -> str:
+    """The first release carrying a registry version, so releases that share one share its cache.
+
+    An unknown version falls back to the latest registry.
+    """
     for release in RELEASES:
         if manifest(release)["unit_registry_version"] == registry_version:
             return release
-    return LATEST
+    return registry_release(manifest(LATEST)["unit_registry_version"])
 
 
 def units_for_release(release: str) -> Any:

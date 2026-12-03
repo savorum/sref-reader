@@ -14,7 +14,7 @@ python3 -m unittest discover -s tests -v
 
 ## Conformance
 
-The library claims these capabilities for SREF 0.5.0 with unit registry 0.3.0:
+The library claims these capabilities for SREF 0.6.0 with unit registry 0.3.0:
 
 | Capability | Status |
 | --- | --- |

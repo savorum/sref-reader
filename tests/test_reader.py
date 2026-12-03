@@ -195,7 +195,7 @@ class Versions(unittest.TestCase):
 
     def test_a_compatible_newer_registry_keeps_its_unknown_units(self):
         data = document(
-            sref={"version": "0.5.0", "unit_registry": "0.4.0"},
+            sref={"version": "0.6.0", "unit_registry": "0.4.0"},
             ingredient_sections=[
                 {
                     "id": "i",
@@ -252,14 +252,14 @@ class RegistrySnapshots(unittest.TestCase):
         self.addCleanup(clear_cache)
         with mock.patch.object(recipe_module, "load_registry", wraps=registry_module.load) as load:
             for version in ("0.3.0", "0.4.1", "0.4.2"):
-                data = document(sref={"version": "0.5.0", "unit_registry": version})
+                data = document(sref={"version": "0.6.0", "unit_registry": version})
                 _, report = sref_reader.validate_recipe(data)
                 self.assertTrue(report.valid, report.codes)
         load.assert_called_once()
 
     def body(self, registry: str) -> bytes:
         return document(
-            sref={"version": "0.5.0", "unit_registry": registry},
+            sref={"version": "0.6.0", "unit_registry": registry},
             ingredient_sections=[
                 {
                     "id": "i",
@@ -289,7 +289,7 @@ class RegistrySnapshots(unittest.TestCase):
 class Preservation(unittest.TestCase):
     def test_unknown_standard_members_and_extensions_survive_reading(self):
         data = document(
-            sref={"version": "0.6.0", "unit_registry": "0.3.0"},
+            sref={"version": "0.7.0", "unit_registry": "0.3.0"},
             publication={"status": "draft"},
             **{"x-org.example.note": {"kept": True}},
         )
@@ -1228,14 +1228,14 @@ class VersionScopedMembers(unittest.TestCase):
 
     def test_the_same_member_under_a_newer_version_is_accepted(self):
         recipe, report = sref_reader.validate_recipe(
-            self.document(version="0.6.0", future_standard_field={"value": 4})
+            self.document(version="0.7.0", future_standard_field={"value": 4})
         )
         self.assertTrue(report.valid, report.codes)
         self.assertEqual(recipe["future_standard_field"], {"value": 4})
 
     def test_a_newer_version_still_validates_closed_vocabularies(self):
         _, report = sref_reader.validate_recipe(
-            self.document(version="0.6.0", authors=[{"name": "Author", "kind": "future"}])
+            self.document(version="0.7.0", authors=[{"name": "Author", "kind": "future"}])
         )
         self.assertIn("unknown-author-kind", report.codes)
 

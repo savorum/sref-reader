@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-SUPPORTED_FORMAT = "0.5.0"
+SUPPORTED_FORMAT = "0.6.0"
 SUPPORTED_REGISTRY = "0.3.0"
 
 

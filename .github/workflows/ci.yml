@@ -17,7 +17,7 @@ concurrency:
 
 env:
   # An exact revision, not a branch; `drift` reports upstream movement.
-  SREF_COMMIT: 8e20dc16e633394974b68b5bd9e1552dc152534e
+  SREF_COMMIT: 325df62603ada26c74102043dd308917bf1be88c
 
 jobs:
   dco:
