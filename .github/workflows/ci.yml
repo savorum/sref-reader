@@ -17,7 +17,7 @@ concurrency:
 
 env:
   # An exact revision, not a branch; `drift` reports upstream movement.
-  SREF_COMMIT: 325df62603ada26c74102043dd308917bf1be88c
+  SREF_COMMIT: 628b753bfcd6a2bf0301179ff9e361dd7c538a19
 
 jobs:
   dco:
@@ -68,10 +68,11 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.14"
-      - run: python3 -m pip install --disable-pip-version-check jsonschema
+      - run: python3 -m pip install --disable-pip-version-check jsonschema hypothesis==6.173.3
       - run: python3 -m unittest discover -s tests -v
       - run: python3 tools/conformance.py --sref .sref
       - run: python3 .sref/conformance/runner.py --adversarial --adapter "python3 tools/adapter.py"
+      - run: python3 .sref/conformance/law_diff.py --adapter "python3 tools/adapter.py"
 
   # Builds the wheel from the sdist and runs it outside the checkout, so a file
   # missing from the distribution fails.

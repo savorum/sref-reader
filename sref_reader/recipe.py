@@ -14,6 +14,7 @@ from __future__ import annotations
 import functools
 import json
 import re
+import unicodedata
 from typing import Any
 
 from . import jsonio, rational, snapshot, versions
@@ -445,13 +446,14 @@ def _check_assets(assets: Any, context: _Context) -> None:
 
         declared_path = asset.get("path")
         if isinstance(declared_path, str):
-            if declared_path in paths:
+            folded_path = unicodedata.normalize("NFC", declared_path).casefold()
+            if folded_path in paths:
                 report.add(
                     "duplicate-asset-path",
                     f"{declared_path!r} is declared twice",
                     f"{path}.path",
                 )
-            paths.add(declared_path)
+            paths.add(folded_path)
             if not _safe_asset_path(declared_path):
                 report.add(
                     "unsafe-asset-path",

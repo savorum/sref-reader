@@ -246,7 +246,7 @@ def _check_path(name: str, report: Report, *, bundle: bool = False) -> bool:
     if any(character < " " or character == "\x7f" for character in name):
         report.add("control-character-archive-path", f"{name!r} contains a control character")
         return False
-    segments = name.rstrip("/").split("/")
+    segments = name.removesuffix("/").split("/")
     for segment in segments:
         if segment == "":
             report.add("empty-archive-path-segment", f"{name!r} has an empty path segment")

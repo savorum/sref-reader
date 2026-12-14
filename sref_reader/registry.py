@@ -72,6 +72,10 @@ class Registry:
             raise NonphysicalUnitError(source, target)
         if first.dimension != second.dimension:
             raise IncompatibleDimensionError(source, target)
+        if first.dimension != "temperature" and value < 0:
+            raise NegativeAmountError(source, target)
+        if source == target:
+            return value, False
 
         (source_multiplier, source_offset), exact_in = self._to_base(first)
         (target_multiplier, target_offset), exact_out = self._to_base(second)
@@ -114,7 +118,7 @@ class Registry:
             step_offset = rational.parse(definition.get("offset", "0"), signed=True)
             multiplier = multiplier * step_multiplier
             offset = offset * step_multiplier + step_offset
-            exact = exact and bool(definition.get("exact", False))
+            exact = exact and bool(definition.get("exact", True))
             current = self.units[definition["base_unit"]]
         return (multiplier, offset), exact
 
@@ -165,6 +169,15 @@ class IncompatibleDimensionError(IncompatibleUnitsError):
 
     def __init__(self, source: str, target: str) -> None:
         super().__init__(source, target, "units measure different dimensions")
+
+
+class NegativeAmountError(IncompatibleUnitsError):
+    """Negative amounts are permitted only for temperature conversions."""
+
+    code = "negative-amount"
+
+    def __init__(self, source: str, target: str) -> None:
+        super().__init__(source, target, "negative amount for non-temperature dimension")
 
 
 def load(document: Any, report: Report) -> Registry | None:
@@ -402,7 +415,7 @@ def _check_base_references(units: dict[str, Unit], report: Report) -> None:
 
 
 def _normalize_alias(form: str, *, case_sensitive: bool, abbreviated: bool) -> str:
-    normalized = unicodedata.normalize("NFC", form).strip()
+    normalized = unicodedata.normalize("NFC", form)
     if abbreviated and len(normalized) > 1:
         normalized = normalized.removesuffix(".")
     return normalized if case_sensitive else normalized.casefold()

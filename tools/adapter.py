@@ -56,6 +56,9 @@ def main(argv: list[str]) -> int:
     if command == "check" and len(arguments) == 2:
         return _check(arguments[0], pathlib.Path(arguments[1]))
 
+    if command == "convert" and len(arguments) == 1:
+        return _convert_batch(pathlib.Path(arguments[0]))
+
     if command == "rewrite":
         # This library does not write, so it cannot round-trip alone.
         return _emit({"outcome": "unsupported", "detail": "sref-reader does not write SREF"})
@@ -96,6 +99,28 @@ def _registry(fixture: pathlib.Path) -> Report:
         return report
     registry.load(document, report)
     return report
+
+
+def _convert_batch(fixture: pathlib.Path) -> int:
+    corpus = json.loads(fixture.read_text(encoding="utf-8"))
+    catalog = sref_reader.unit_registry()
+    results: dict[str, dict[str, object]] = {}
+    for case in corpus["cases"]:
+        try:
+            actual = catalog.convert_amount(case["input"], case["source_unit"], case["target_unit"])
+        except registry.UnknownUnitError:
+            results[case["id"]] = {"outcome": "rejected", "error": "unknown-unit"}
+            continue
+        except registry.IncompatibleUnitsError as exc:
+            results[case["id"]] = {"outcome": "rejected", "error": exc.code}
+            continue
+        approx = bool(actual.get("approximate", False))
+        results[case["id"]] = {
+            "outcome": "converted",
+            "amount": actual,
+            "approximate": approx,
+        }
+    return _emit({"outcome": "accepted", "results": results})
 
 
 def _conversions(fixture: pathlib.Path) -> Report:
