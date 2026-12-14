@@ -43,9 +43,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.14"
+          python-version: "3.15.3"
       - run: python3 -m pip install --disable-pip-version-check '.[dev]'
       - run: ruff check .
       - run: ruff format --check .
@@ -65,9 +65,9 @@ jobs:
           ref: ${{ env.SREF_COMMIT }}
           path: .sref
           persist-credentials: false
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.14"
+          python-version: "3.15.3"
       - run: python3 -m pip install --disable-pip-version-check jsonschema hypothesis==6.173.3
       - run: python3 -m unittest discover -s tests -v
       - run: python3 tools/conformance.py --sref .sref
@@ -90,15 +90,15 @@ jobs:
           ref: ${{ env.SREF_COMMIT }}
           path: .sref
           persist-credentials: false
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.14"
+          python-version: "3.15.3"
       - run: python3 -m pip install --disable-pip-version-check build
       - run: python3 -m build --outdir dist .
       - run: python3 -m venv .installed
       - run: .installed/bin/pip install --disable-pip-version-check dist/*.whl
       - run: mkdir -p .elsewhere && cd .elsewhere && ../.installed/bin/python ../tools/installed.py --sref ../.sref
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
           path: dist/

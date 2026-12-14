@@ -52,7 +52,7 @@ from .registry import (
 from .versions import SUPPORTED_FORMAT, SUPPORTED_REGISTRY
 
 #: The distribution version, which is not the SREF version it implements.
-__version__ = "0.6.0"
+__version__ = "0.6.1"
 
 #: The conformance capabilities this implementation claims, in the vocabulary
 #: of the specification's section 22. Round-trip conformance is deliberately

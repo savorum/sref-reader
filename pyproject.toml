@@ -4,10 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sref-reader"
-# The distribution version and the format version are separate numbers about
-# separate things, and the SREF version this implements is `SUPPORTED_FORMAT`.
-# They agree here because this release exists to implement that version.
-version = "0.6.0"
+# SUPPORTED_FORMAT identifies the SREF version independently of this distribution.
+version = "0.6.1"
 description = "A reference reader for the Structured Recipe Exchange Format"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -18,7 +16,7 @@ dependencies = ["jsonschema>=4.18"]
 dev = [
   "hypothesis==6.173.3",
   "mypy==2.4.1",
-  "ruff==0.17.6",
+  "ruff==0.17.7",
   "types-jsonschema==4.26.0.20261006",
 ]
 
